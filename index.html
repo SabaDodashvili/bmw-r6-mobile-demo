@@ -1,0 +1,57 @@
+<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><link rel=icon href="data:,"><title>BMW R6 · Тест материала и скорости</title><style>
+*{box-sizing:border-box}body{margin:0;background:#111315;color:#eceeec;font:15px/1.45 system-ui,sans-serif}main{max-width:1330px;padding:clamp(12px,2.2vw,28px);margin:auto}header,.bar,.row,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header,footer{justify-content:space-between}header{padding:2px 0 12px}h1{font-size:clamp(20px,2vw,30px);margin:0;font-weight:570;letter-spacing:-.04em}.tag,small,footer{font-size:12px;color:#b5bdb9}.stage{width:100%;aspect-ratio:16/9;overflow:hidden;position:relative;background:#242728;border-radius:12px}canvas{width:100%;height:100%;position:absolute;left:0;top:0}.full canvas{width:100%;height:100%;left:0;top:0}.badge{position:absolute;bottom:8px;right:12px;color:#ddd;font-size:11px;letter-spacing:.04em;text-shadow:0 1px 4px #000}.bar{padding:12px 0 8px;border-bottom:1px solid #303532;justify-content:space-between}.row{margin:0;padding:7px 0}button,select,input{font:inherit;color:inherit;background:#222725;border:1px solid #414945;border-radius:8px;padding:7px 12px}button,label,select{cursor:pointer}button.active,button[aria-pressed=true]{border-color:#79ccb0;background:#204138}button:disabled{opacity:.55;cursor:wait}input[type=color]{width:40px;height:34px;padding:3px;vertical-align:middle}input[type=text]{width:90px;font:14px monospace}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #8defc1}.timing{display:flex;gap:16px;align-items:center;flex-wrap:wrap}output{font-variant-numeric:tabular-nums;color:#9ae8c3;font-size:14px}output:empty{display:none}#msg{color:#9ae8c3}footer{padding:7px 0}@media(max-width:600px){.bar{gap:0}.row{gap:5px}button,select{padding:6px 8px}}
+@media(min-width:760px){.stage{width:min(100%,calc((100svh - 222px)*1.7777778));margin:auto}.bar,footer,header{max-width:1280px;margin-inline:auto}}
+:root{color-scheme:dark;--picked:#136a57}
+button,label,select,input{touch-action:manipulation}
+select{appearance:none;-webkit-appearance:none;background-color:#222725;color:#eceeec;padding-right:28px;background-image:linear-gradient(45deg,transparent 49%,#bad3ca 50%),linear-gradient(135deg,#bad3ca 50%,transparent 51%);background-size:5px 5px;background-position:right 15px center,right 10px center;background-repeat:no-repeat}
+input[type=checkbox]{accent-color:#79ccb0;width:18px;height:18px;vertical-align:middle}
+.chip{display:inline-flex;border:1px solid #66706b;background:var(--picked);border-radius:8px}
+.chip:focus-within{outline:2px solid #8defc1}
+#picker{opacity:0;margin:0;cursor:pointer}
+#hex{padding:6px 8px}
+[data-c]::before{content:"";display:inline-block;width:9px;height:9px;background:var(--tone);box-shadow:0 0 0 1px #ffffff42;border-radius:50%;margin-right:6px}
+@media(max-width:759px),(max-height:540px) and (max-width:1024px){
+  body{font-size:14px;-webkit-text-size-adjust:100%}
+  main{padding:12px max(12px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+  header{display:block;padding:0 0 8px}
+  h1{font-size:clamp(17px,5.1vw,21px)}
+  .timing{display:grid;align-content:center;height:24px;gap:0}
+  .timing>*{grid-area:1/1}
+  .tag{font-size:11px;letter-spacing:.03em}
+  .timing:has(output:not(:empty)) .tag{visibility:hidden}
+  output{font-size:clamp(11px,3.35vw,14px);white-space:nowrap}
+  .badge{font-size:9px;bottom:6px;right:8px}
+  .stage{width:100%;border-radius:9px}
+  .bar{display:grid;grid-template-columns:minmax(0,1fr);padding:9px 0;gap:6px}
+  .row{padding:0;gap:6px}
+  button,select,#hex,.chip,label{min-height:44px}
+  button{padding:6px 4px}
+  #poses,.paint,.mix,.speed{display:grid;align-items:center}
+  #poses,.paint{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .speed{grid-template-columns:minmax(0,1fr) auto}
+  .speed span{display:none}
+  label{display:flex;align-items:center;gap:3px;white-space:nowrap}
+  select{width:100%;min-width:0;padding-left:9px;font-size:16px;min-height:44px}
+  #hex{font-size:16px;width:100%;min-width:0}
+  #picker{width:100%;height:42px;min-width:0}
+  .chip{width:100%}
+  .paint{font-weight:500}
+  .mix{grid-template-columns:1fr 1fr}
+  .mix select{grid-column:1 / -1}
+  .mix label:last-child{justify-self:end}
+  footer{padding:5px 0;font-size:12px}
+}
+@media(orientation:landscape) and (max-height:540px) and (min-width:700px) and (max-width:1024px){
+  main{display:grid;grid-template-columns:minmax(0,1fr) 306px;grid-template-rows:auto auto 1fr;column-gap:14px}
+  header,.stage,footer{grid-column:1}
+  footer{grid-row:3;align-self:start}
+  .stage{grid-row:2}
+  .bar{grid-column:2;width:100%;padding:5px 0}
+  .bar:first-of-type{grid-row:1 / span 2;align-self:start}
+  .bar:last-of-type{grid-row:1 / span 3;align-self:start;margin-top:105px}
+  h1{font-size:18px}
+}
+</style><main><header><h1>BMW M4 <span style="color:#86c7ad">/</span> материал в движении</h1><div class=timing><span class=tag>STAGE 05-R6 · 1080p</span><output id=stats aria-live=polite></output></div></header><div class=stage id=stage><canvas id=screen width=1920 height=1080></canvas><span class=badge>Kling AI 4.0 · source</span></div>
+<section class=bar><div class=row id=poses><button data-n=0>Перед</button><button data-n=48>Бок</button><button data-n=96>Зад</button></div><div class="row speed"><label><span>Скорость</span> <select id=speed aria-label="Скорость"><option value=1>1× · точная проверка</option><option value=1.8>1,8× · плавный</option><option value=2 selected>2× · быстрый</option></select></label><label><input type=checkbox id=full> Полный кадр</label></div></section>
+<section class=bar><div class="row paint"><span>Плёнка</span><label class=chip><input id=picker type=color value="#136a57" aria-label=Цвет></label><input id=hex type=text value="#136A57" aria-label=HEX maxlength=7 spellcheck=false><button style="--tone:#BE1932" data-c="#BE1932">Красная</button><button style="--tone:#136A57" data-c="#136A57">Изумруд</button><button style="--tone:#1F252A" data-c="#1F252A">Графит</button></div><div class="row mix"><select id=finish aria-label=Фактура><option value=0>Gloss</option><option value=1>Satin · 145%</option><option value=2 selected>Matte · 110–130%</option></select><label><input id=metal type=checkbox> Metallic · 75%</label><label><input id=stock type=checkbox> Исходник</label></div></section>
+<footer><span role=status id=msg>Загрузка…</span></footer></main><script src=app.js></script></html>
