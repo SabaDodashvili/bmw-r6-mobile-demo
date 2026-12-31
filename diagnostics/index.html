@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BMW | Диагностика устройства</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101413;color:#eee;font:15px/1.5 system-ui,sans-serif}main{max-width:1040px;margin:auto;padding:18px}h1{font-size:25px;margin:8px 0}p{color:#bcc9c3}button{font:inherit;font-weight:600;color:#12231d;background:#a9e5ca;border:0;border-radius:8px;padding:12px 18px;cursor:pointer}button:disabled{opacity:.45;cursor:default}.view{aspect-ratio:16/9;width:100%;max-height:450px;position:relative;background:#202823;margin:14px 0;overflow:hidden;border-radius:12px}video,canvas{position:absolute;width:100%;height:100%;object-fit:contain;inset:0}video.source{opacity:0;width:1px;height:1px;pointer-events:none}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}th,td{text-align:right;padding:8px;border-bottom:1px solid #35413c;white-space:nowrap}th:first-child,td:first-child{text-align:left}th{color:#c3d9d0}#status{color:#b6f6d5;min-height:3em}textarea{width:100%;background:#1e2824;color:#fff;border:1px solid #50635b;padding:10px;border-radius:6px;font:12px monospace}
+</style>
+<main><h1>BMW / Тест устройства</h1>
+<p>Проверка на этом устройстве. Один запуск: исходное видео, скорость 1× и 2×, затем оригинальная перекраска с разными разрешениями холста. Примерно 20–60 секунд после загрузки; до ~18 МБ файлов. Оставьте эту вкладку открытой. Ничего не устанавливается и не отправляется.</p>
+<button id="start">Начать тест</button> <button id="copy" disabled>Копировать результаты</button>
+<div id="status" role="status">Готово к запуску. Желательно выключить энергосбережение.</div>
+<div class="view"><video id="v" playsinline muted preload="none" poster="../r1/0.png"></video><canvas id="c" hidden></canvas></div>
+<div class="scroll"><table><thead><tr><th>Тест</th><th>Время, с</th><th>Кадры / 97</th><th>Отброшено видео</th><th>Нет карты</th><th>CPU загрузка / карты / draw p95, мс</th><th>GPU p95, мс</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p>Кадры — уникальные позы, увиденные обработчиком видео или переданные в WebGL, а не измерение частоты экрана. Отброшенные кадры — счётчик браузера; это не всегда все пропущенные позы. CPU — время вызовов JS, не полное время работы GPU. GPU показывается только при поддержке асинхронных замеров. Разрешение меняется у холста, а исходное видео и карты остаются Full HD. Загрузка сети и подготовка измеряются отдельно, подробнее в JSON.</p>
+<textarea id="report" rows="8" readonly aria-label="Результаты JSON" placeholder="JSON появится здесь"></textarea>
+<script src="test.js"></script></main></html>
