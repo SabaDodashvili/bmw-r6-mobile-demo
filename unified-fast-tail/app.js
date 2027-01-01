@@ -52,7 +52,7 @@ function draw(n,im,raw=null){let d=pack.get(n>>2);if(!d)return false;let [,,w,h]
  f=n;currentSource=im;paint();return true;}
 function swatch(v){if(!/^#[0-9a-f]{6}$/i.test(v))return;$('picker').value=v;$('hex').value=v.toUpperCase();$('stock').checked=false;if(ready)paint();}
 $('picker').oninput=e=>swatch(e.target.value);$('hex').oninput=e=>swatch(e.target.value);$('hex').onblur=()=>$('hex').value=$('picker').value.toUpperCase();document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>swatch(b.dataset.c));['finish','metal','stock'].forEach(n=>$(n).oninput=()=>{if(ready)paint()});$('full').onchange=()=>$('stage').classList.toggle('full',$('full').checked);
-async function anchor(n){if(!anchors.has(n)){let im=new Image();im.src=n+'.png';await im.decode();anchors.set(n,im);}wanted.add(n>>2);await page(n>>2);if(!draw(n,anchors.get(n)))throw Error('Anchor map unavailable');buttons.forEach(b=>{b.classList.toggle('active',+b.dataset.n===n);b.setAttribute('aria-pressed',String(+b.dataset.n===n));});}
+async function anchor(n){await anchorImage(n);wanted.add(n>>2);await page(n>>2);currentMap=-1;if(gl.isContextLost())throw Error('WebGL context lost');if(!draw(n,anchors.get(n)))throw Error('Anchor map unavailable');const ge=gl.getError();if(ge!==gl.NO_ERROR||gl.isContextLost())throw Error('Anchor GL error '+ge);activateStop(n);}
 function meta(v){if(v.readyState>=2)return Promise.resolve();return new Promise((res,rej)=>{v.addEventListener('loadeddata',res,{once:true});v.addEventListener('error',()=>rej(Error('Ошибка видео')),{once:true})});}
 async function seek(v,t){await meta(v);if(Math.abs(v.currentTime-t)<.001&&!v.seeking)return;await new Promise((res,rej)=>{let h=setTimeout(()=>rej(Error('seek timeout')),4800);v.addEventListener('seeked',()=>{clearTimeout(h);res()},{once:true});v.currentTime=t;});}
 
@@ -61,7 +61,9 @@ function setTexParams(){
  for(const a of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,a,gl.LINEAR);
  for(const a of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,a,gl.CLAMP_TO_EDGE);
 }
-function anchorImage(n){if(!anchors.has(n)){const im=new Image();im.src=n+'.png';return im.decode().then(()=>{anchors.set(n,im);return im});}return Promise.resolve(anchors.get(n))}
+const anchorLoads=new Map();
+function anchorImage(n){if(anchors.has(n))return Promise.resolve(anchors.get(n));if(anchorLoads.has(n))return anchorLoads.get(n);const im=new Image();im.src=n+'.png';
+ const p=im.decode().then(()=>{anchors.set(n,im);return im}).finally(()=>anchorLoads.delete(n));anchorLoads.set(n,p);return p}
 function exactSample(v,n){return new Promise((resolve,reject)=>{
  // Mid-frame seek, then require the compositor's timestamp, never infer a pose from wall time.
  let callback,t,done=false;const cleanup=()=>{clearTimeout(t);if(callback!=null)v.cancelVideoFrameCallback(callback);v.removeEventListener('error',error)};
@@ -137,35 +139,55 @@ async function go(to){if(!ready||moving||![0,48,96].includes(to)||to===f)return 
  const srcFor=id=>dir>0?id:96-id,keys=routePages(from,to),compressedAtStart=keys.filter(k=>compressed.has(k)).length,compressedBytesAtStart=compressedBytes();
  moving=true;$('speed').disabled=true;buttons.forEach(b=>b.disabled=true);routeKeys=new Set(keys);mapFailure=null;lastPrepare='';
  const seen=new Set([from]),videos=new Set(),callbacks=new Set(),uploads=[],gaps=[],decodeStart=decodeLog.length,tstart=performance.now(),tail=new Map(),timeline=[];
- const tailStats={path:null,assetBytes:0,fetchMs:0,transferBytes:null,decodeUploadMs:0},tailIds=Array.from({length:END+1},(_,i)=>cut+i*dir);let tailTask,tailWait=0,visibleFirst=null;
+ const tailStats={path:null,assetBytes:0,fetchMs:0,transferBytes:null,decodeUploadMs:0},tailIds=Array.from({length:END+1},(_,i)=>cut+i*dir);let tailTask,tailWait=0,visibleFirst=null,phase='prepare',reachedCut=false;
+ const targetImage=anchorImage(to);targetImage.catch(()=>{});
  let t0,first=null,last=null,miss=0,align=0,peak=0,idx,ended,deadline,tailPrep,quality,tailMapWaitMs=0;
  try{
  tailTask=reliableStop(to,dir,tail,tailStats).then(ms=>{tailPrep=ms});tailTask.catch(()=>{});
  const prep=Promise.allSettled([routeSeek(v,(srcFor(from)+.05)/24),preparePath(keys),warm(from,dir,true)]);
  const results=await prep;const rejected=results.find(a=>a.status==='rejected');if(rejected)throw rejected.reason;if(mapFailure)throw mapFailure;
- v.playbackRate=speed;quality=v.getVideoPlaybackQuality();t0=performance.now();$('msg').textContent='Поворот…';
+ v.playbackRate=speed;quality=v.getVideoPlaybackQuality();t0=performance.now();phase='native-motion';$('msg').textContent='Поворот…';
  await new Promise((resolve,reject)=>{let done=false;const stop=(e)=>{if(done)return;done=true;v.pause();clearTimeout(deadline);e?reject(e):resolve()};
  ended=()=>stop();v.addEventListener('ended',ended,{once:true});deadline=setTimeout(()=>stop(Error('Route timeout')),7200);
  const cb=(now,md)=>{if(done||seq!==flight)return;try{if(mapFailure)throw mapFailure;const n=srcFor(Math.round(md.mediaTime*24));if(dir*(n-from)>=0&&dir*(n-to)<=0){callbacks.add(n);if(first===null)first=performance.now()-t0;if(last!==null)gaps.push(now-last);last=now;}
- if(dir*(n-cut)>=0){stop();return;}
+ if(dir*(n-cut)>=0){reachedCut=true;stop();return;}
  if(dir*(n-from)>=0&&dir*(n-f)>0){warm(n,dir);if(draw(n,v)){if(visibleFirst===null)visibleFirst=performance.now()-tstart;seen.add(n);videos.add(n);uploads.push(lastVideoUploadMs);if(currentMap!==n)align++;timeline.push(n)}else miss++;peak=Math.max(peak,pack.size)}
  idx=v.requestVideoFrameCallback(cb);}catch(e){stop(e)}};idx=v.requestVideoFrameCallback(cb);v.play().catch(stop)});
- const q=v.getVideoPlaybackQuality();const tm=performance.now();wanted=new Set(tailIds.map(n=>n>>2));for(const k of pack.keys())if(!wanted.has(k))pack.delete(k);
+ phase='exact-stop';const q=v.getVideoPlaybackQuality();const tm=performance.now();wanted=new Set(tailIds.map(n=>n>>2));for(const k of pack.keys())if(!wanted.has(k))pack.delete(k);
  const waitMask=Promise.all([...wanted].map(page)).then(()=>{tailMapWaitMs=performance.now()-tm});
  await Promise.all([waitMask,tailTask.then(()=>{tailWait=performance.now()-tm})]);
  if(mapFailure)throw mapFailure;let tick=performance.now();const exact=[];
  for(let j=0;j<=END;j++){const n=cut+j*dir;if(j){tick+=speed<=1?1000/24:[22,25,29,33,39,45][j-1]*(2/speed);await frameTick(tick)}
- if(!draw(n,null,tail.get(n)))throw Error('Exact mask unavailable: '+n);if(currentMap!==n)align++;exact.push(n);seen.add(n);timeline.push(n)}
+ if(!tail.has(n))throw Error('Exact tail texture unavailable: '+n);if(!draw(n,null,tail.get(n)))throw Error('Exact mask unavailable: '+n);if(currentMap!==n)align++;exact.push(n);seen.add(n);timeline.push(n)}
  // End texture IS the approved destination PNG; keep it for arbitrary subsequent colour edits.
+ phase='endpoint';
+ const finalError=gl.getError();if(finalError!==gl.NO_ERROR||gl.isContextLost())throw Error('Endpoint GL error '+finalError);
  gl.deleteTexture(tex[0]);tex[0]=tail.get(to);tail.delete(to);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex[0]);currentSource=anchors.get(to);activateStop(to);
  const end=performance.now(),target=Math.abs(to-from)+1,info={from,to,speed,target,submitted:seen.size,skipped:target-seen.size,videoCallbacks:callbacks.size,videoSubmitted:videos.size,videoPoses:[...videos],orderedApproach:exact.length===END+1&&exact.every((n,j)=>n===cut+j*dir),exactTail:exact,lastIndices:timeline.slice(-END-2),endpointSource:'approved PNG; held without second draw',mapMisses:miss,mapAlignmentErrors:align,firstCallbackMs:Math.round(first),callbackGapsMs:dist(gaps),videoUploadMs:dist(uploads),mapDecompressionMs:dist(decodeLog.slice(decodeStart)),decoderDropped:q.droppedVideoFrames-quality.droppedVideoFrames,ms:Math.round(end-t0),setupMs:Math.round(t0-tstart),tailPreparationMs:Math.round(tailPrep),tailPendingAtCutMs:Math.round(tailWait),tailAsset:tailStats,clickToFirstMotionMs:visibleFirst===null?null:Math.round(visibleFirst),clickToStopMs:Math.round(end-tstart),tailMapWaitMs:Math.round(tailMapWaitMs),pathCompressedAtStart:compressedAtStart,pathCompressedPages:keys.length,pathCold:compressedAtStart<keys.length,compressedBytesAtStart,compressedBytes:compressedBytes(),compressedPages:compressed.size,peakMapPages:Math.max(peak,pack.size),glError:gl.getError(),finish:$('finish').value,color:$('picker').value,metal:$('metal').checked};
  logs.push(info);$('stats').textContent=info.submitted+'/'+target+' кадров · '+(info.ms/1000).toFixed(2)+' с';$('msg').textContent='Готово · кадр '+to;return info;
- }catch(e){v.pause();routeKeys=null;lastPrepare='';wanted=new Set([from>>2]);for(const k of pack.keys())if(!wanted.has(k))pack.delete(k);try{await anchor(from)}catch(a){errors.push(String(a))}fail(e);$('msg').textContent='Поворот не выполнен: '+e.message;return false}
- finally{flight++;if(tailTask)await tailTask.catch(()=>{});clearTimeout(deadline);v.pause();if(idx!=null)v.cancelVideoFrameCallback(idx);if(ended)v.removeEventListener('ended',ended);for(const t of tail.values())gl.deleteTexture(t);routeKeys=null;lastPrepare='';moving=false;$('speed').disabled=false;buttons.forEach(b=>b.disabled=false);}
+ }catch(e){
+ v.pause();flight++;if(idx!=null)v.cancelVideoFrameCallback(idx);
+ const started=(visibleFirst!==null||reachedCut||f!==from),hold=started?to:from,failPose=f,cause=String(e?.message||e);
+ routeKeys=null;lastPrepare='';wanted=new Set([hold>>2]);for(const k of pack.keys())if(!wanted.has(k))pack.delete(k);
+ let held=false,holdError=null;
+ try{if(gl.isContextLost())throw Error('WebGL context lost');gl.getError();await anchor(hold);held=true}
+ catch(a){holdError=String(a?.message||a);if(gl.isContextLost()||!held)ready=false;}
+ const stopped=performance.now(),target=Math.abs(to-from)+1;if(held)seen.add(hold);
+ const info={status:held?(started?'degraded':'not-started'):'failed',from,to,speed,target,submitted:seen.size,videoCallbacks:callbacks.size,videoSubmitted:videos.size,
+ phase,error:cause,failurePose:failPose,heldPose:held?hold:null,holdError,contextLost:gl.isContextLost(),orderedApproach:false,
+ endpointSource:held?'approved PNG; recovery':'unavailable',mapMisses:miss,mapAlignmentErrors:align,glError:gl.getError(),tailAsset:tailStats,
+ setupMs:t0==null?Math.round(stopped-tstart):Math.round(t0-tstart),ms:t0==null?0:Math.round(stopped-t0),clickToFirstMotionMs:visibleFirst===null?null:Math.round(visibleFirst),clickToStopMs:Math.round(stopped-tstart)};
+ logs.push(info);errors.push('Route '+from+'->'+to+' ['+phase+'] '+cause+(holdError?'; hold: '+holdError:''));
+ $('msg').textContent=held?(started?'Остановка на выбранном ракурсе; ошибка перехода, см. JSON':'Поворот не начался; см. JSON'):'Ошибка воспроизведения; см. JSON / обновите страницу';
+ if(held)$('stats').textContent='Ракурс: '+hold;
+ return held&&started?info:false
+ }
+ finally{flight++;if(tailTask)await tailTask.catch(()=>{});clearTimeout(deadline);v.pause();if(idx!=null)v.cancelVideoFrameCallback(idx);if(ended)v.removeEventListener('ended',ended);for(const t of tail.values())gl.deleteTexture(t);routeKeys=null;lastPrepare='';moving=false;$('speed').disabled=false;buttons.forEach(b=>b.disabled=!ready);}
 }
-buttons.forEach(b=>b.onclick=()=>go(+b.dataset.n));window.review={go,logs,errors,state:()=>({ready,initialReadyMs:readyMs,f,moving,cache:pack.size,compressedPages:compressed.size,compressedBytes:compressedBytes(),glerr:gl?.getError(),gpu:gl?.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL||gl.RENDERER)})};
+$('screen').addEventListener('webglcontextlost',e=>{e.preventDefault();ready=false;errors.push('WebGL context lost at pose '+f);buttons.forEach(b=>b.disabled=true);$('msg').textContent='Ошибка WebGL. Скопируйте JSON, затем обновите страницу.'});
+buttons.forEach(b=>b.onclick=()=>go(+b.dataset.n));window.review={go,logs,errors,state:()=>({ready,contextLost:gl?.isContextLost(),initialReadyMs:readyMs,f,moving,cache:pack.size,compressedPages:compressed.size,compressedBytes:compressedBytes(),glerr:gl?.getError(),gpu:gl?.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL||gl.RENDERER)})};
 (async()=>{let [m,ss]=await Promise.all([fetch('meta.json').then(r=>r.json()),fetch('shader.json').then(r=>r.json())]);M=m;initGL(ss);await anchor(0);gl.finish();readyMs=Math.round(performance.now());ready=true;$('msg').textContent='Готово · выбери ракурс';warm(0,1);})().catch(fail);
 
-const report=()=>({version:'r6-unified-fast-tail-1',initialReadyMs:readyMs,extraTailBytesBeforeFirstClick:0,videoUploadMethod:'texImage2D RGBA/UNSIGNED_BYTE',maskUploadMethod:'texSubImage2D',sourceDimensions:[1920,1080],sourceFrames:97,sourceFps:24,notes:'submitted counts unique poses including start, native video and verified six approach poses plus approved final PNG; videoSubmitted counts only unique video poses sent to WebGL; CPU times are JS call durations, not GPU execution. pathCold means not cached in JS memory, not necessarily a cold HTTP cache. All route compressed maps fetched before video playback; decoded map window stays bounded.',logs,errors});
+const report=()=>({version:'r6-unified-fast-tail-2',initialReadyMs:readyMs,extraTailBytesBeforeFirstClick:0,videoUploadMethod:'texImage2D RGBA/UNSIGNED_BYTE',maskUploadMethod:'texSubImage2D',sourceDimensions:[1920,1080],sourceFrames:97,sourceFps:24,notes:'submitted counts unique poses including start, native video and verified six approach poses plus approved final PNG; videoSubmitted counts only unique video poses sent to WebGL; CPU times are JS call durations, not GPU execution. pathCold means not cached in JS memory, not necessarily a cold HTTP cache. All route compressed maps fetched before video playback; decoded map window stays bounded.',logs,errors});
 $('copy').onclick=async()=>{const text=JSON.stringify(report(),null,2);try{await navigator.clipboard.writeText(text);$('copy').textContent='Скопировано';}catch(e){const box=$('report');box.hidden=false;box.value=text;box.focus();box.select();}};
 window.review.report=report;
