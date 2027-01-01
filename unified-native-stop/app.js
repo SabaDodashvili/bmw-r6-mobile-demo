@@ -1,0 +1,206 @@
+'use strict';
+const $=s=>document.getElementById(s),gl=$('screen').getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:false,powerPreference:'high-performance'});
+const buttons=[...document.querySelectorAll('[data-n]')], pack=new Map(),loads=new Map(),compressed=new Map(),fetches=new Map(),fetchQueue=[],anchors=new Map(),logs=[],errors=[];
+let activeFetches=0,wanted=new Set([0]),routeKeys=null,mapFailure=null,routeEndPage=null;
+const compressedBytes=()=>[...compressed.values()].reduce((sum,b)=>sum+b.byteLength,0);
+let M,U,S,G,tex=[],f=0,moving=false,currentSource=null,currentMap=-1,clock=0,flight=0,sourceID,startCost=0,ready=false;
+const decodeLog=[],dist=a=>{if(!a.length)return {n:0};const s=[...a].sort((a,b)=>a-b);return {n:s.length,p50:+s[Math.floor((s.length-1)*.5)].toFixed(2),p95:+s[Math.floor((s.length-1)*.95)].toFixed(2),max:+s.at(-1).toFixed(2)}};let lastVideoUploadMs=0;
+const wait=ms=>new Promise(r=>setTimeout(r,ms)),url=(i)=>'g'+String(i).padStart(2,'0')+'.bin';
+const fail=e=>{console.error(e);errors.push(String(e));$('msg').textContent='Ошибка: '+e.message;};
+async function bin(u,timeoutMs=20000){const ac=new AbortController(),timeout=setTimeout(()=>ac.abort(),timeoutMs);try{const r=await fetch(u,{signal:ac.signal});if(!r.ok)throw Error(u+': '+r.status);return await r.arrayBuffer()}finally{clearTimeout(timeout)}}
+function pump(){while(activeFetches<3&&fetchQueue.length){const priority=routeKeys?fetchQueue.findIndex(j=>routeKeys.has(j.k)):-1;const job=fetchQueue.splice(priority<0?0:priority,1)[0];activeFetches++;bin(url(job.k)).then(b=>{compressed.set(job.k,b);job.resolve(b)},job.reject).finally(()=>{fetches.delete(job.k);activeFetches--;pump()});}}
+function getCompressed(k){if(compressed.has(k))return Promise.resolve(compressed.get(k));if(fetches.has(k))return fetches.get(k);let resolve,reject;const p=new Promise((r,j)=>{resolve=r;reject=j});fetches.set(k,p);fetchQueue.push({k,resolve,reject});pump();return p}
+async function page(k){if(k<0||k>24)return;if(pack.has(k))return pack.get(k);if(loads.has(k))return loads.get(k);
+ const p=(async()=>{const zipped=await getCompressed(k),dt=performance.now();const data=new Uint8Array(await new Response(new Blob([zipped]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+ const stride=S+G;if(data.length!==(k===24?1:4)*stride)throw Error('Invalid map size '+k);
+ decodeLog.push(performance.now()-dt);if(wanted.has(k))pack.set(k,data);return data})().finally(()=>loads.delete(k));loads.set(k,p);return p;}
+let lastPrepare='';
+function warm(n,dir,awaitAll=false){const k=n>>2,key=k+':'+dir;if(key===lastPrepare&&!awaitAll)return Promise.resolve();lastPrepare=key;
+ wanted=new Set([k-1,k,k+1,k+2*dir,k+3*dir,k+4*dir,k+5*dir].filter(i=>i>=0&&i<=24&&(!routeKeys||routeKeys.has(i))));
+ if(routeEndPage!=null)wanted.add(routeEndPage);for(const i of pack.keys())if(!wanted.has(i))pack.delete(i);
+ return Promise.all([...wanted].map(i=>page(i).catch(e=>{if(moving&&routeKeys?.has(i))mapFailure=e;if(awaitAll)throw e;else if(!moving)console.warn('Map warm failed',i);return null})));
+}
+function routePages(from,to){const start=from>>2,end=to>>2,dir=Math.sign(end-start)||1,out=[];for(let k=start;;k+=dir){out.push(k);if(k===end)break}return out}
+async function preparePath(keys){const token=routeKeys;let done=keys.filter(k=>compressed.has(k)).length,failed=null;const list=keys.filter(k=>!compressed.has(k));let cursor=0;
+ const update=()=>{if(routeKeys!==token)return;$('msg').textContent='Подготовка карт: '+done+'/'+keys.length};update();
+ let timer;const timeout=new Promise((_,rej)=>{timer=setTimeout(()=>{failed=Error('Загрузка карт заняла слишком много времени. Повторите.');rej(failed)},45000)});
+ const worker=async()=>{while(!failed&&routeKeys===token&&cursor<list.length){const k=list[cursor++];try{await getCompressed(k);if(!failed){done++;update()}}catch(e){failed=e;throw e}}};
+ try{await Promise.race([Promise.all(Array.from({length:3},worker)),timeout]);if(failed)throw failed;if(routeKeys!==token||!keys.every(k=>compressed.has(k)))throw Error('Не все карты готовы. Повторите.');}
+ finally{clearTimeout(timer)}
+}
+function shader(type,s){let sh=gl.createShader(type);gl.shaderSource(sh,s);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));return sh;}
+function initGL(ss){if(!gl)throw Error('Для этой HD-проверки нужен WebGL 2');let pr=gl.createProgram();
+ let v='#version 300 es\n'+ss[0].replace('attribute vec2','in vec2').replace('varying vec2','out vec2');
+ let fs='#version 300 es\n'+ss[1].replace('varying vec2 uv;','in vec2 uv; out vec4 fragColor;').replaceAll('texture2D(','texture(').replaceAll('gl_FragColor','fragColor');
+ gl.attachShader(pr,shader(gl.VERTEX_SHADER,v));gl.attachShader(pr,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(pr));gl.useProgram(pr);
+ let b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);let pos=gl.getAttribLocation(pr,'pos');gl.enableVertexAttribArray(pos);gl.vertexAttribPointer(pos,2,gl.FLOAT,false,0,0);
+ U=Object.fromEntries('shot maskMap fieldMap videoSize cropOrigin cropSize maskAtlas fieldAtlas maskTile fieldTile tileSlot maskGutter fieldGutter guideOffsetY finish metal stock color'.split(' ').map(n=>[n,gl.getUniformLocation(pr,n)]));
+ let [x,y,w,h]=M.roi;S=w*h*2;G=w*h*6/16;
+ for (const [n,a,b] of [['videoSize',1920,1080],['cropOrigin',x,y],['cropSize',w,h],['maskAtlas',w,h],['fieldAtlas',w/4,h/2],['maskTile',w,h],['fieldTile',w/4,h/4],['tileSlot',0,0]])gl.uniform2f(U[n],a,b);
+ for(const [n,v] of [['maskGutter',0],['fieldGutter',0],['guideOffsetY',h/4]])gl.uniform1f(U[n],v);
+ gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+ for(const [i,n,internal,W,H] of [[0,'shot',gl.RGBA8,1920,1080],[1,'maskMap',gl.RG8,w,h],[2,'fieldMap',gl.RGB8,w/4,h/2]]){gl.uniform1i(U[n],i);tex[i]=gl.createTexture();gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,tex[i]);if(i===0)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,W,H,0,gl.RGBA,gl.UNSIGNED_BYTE,null);else gl.texStorage2D(gl.TEXTURE_2D,1,internal,W,H);for(const a of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,a,gl.LINEAR);for(const a of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,a,gl.CLAMP_TO_EDGE);}
+ gl.viewport(0,0,1920,1080);}
+function paint(){const hex=$('picker').value;let c=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255);
+ gl.uniform3fv(U.color,c);gl.uniform1f(U.finish,+$('finish').value);gl.uniform1f(U.metal,+$('metal').checked);gl.uniform1f(U.stock,+$('stock').checked);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);}
+function draw(n,im){let d=pack.get(n>>2);if(!d)return false;let [,,w,h]=M.roi,off=(n%4)*(S+G);
+ gl.activeTexture(gl.TEXTURE0);
+ gl.bindTexture(gl.TEXTURE_2D,tex[0]);
+ if(im instanceof HTMLVideoElement){const t=performance.now();gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);if(im instanceof HTMLVideoElement)lastVideoUploadMs=performance.now()-t;}
+ else gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,im);
+ if(currentMap!==n){gl.activeTexture(gl.TEXTURE1);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,w,h,gl.RG,gl.UNSIGNED_BYTE,d.subarray(off,off+S));gl.activeTexture(gl.TEXTURE2);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,w/4,h/2,gl.RGB,gl.UNSIGNED_BYTE,d.subarray(off+S,off+S+G));currentMap=n;}
+ f=n;currentSource=im;paint();return true;}
+function swatch(v){if(!/^#[0-9a-f]{6}$/i.test(v))return;$('picker').value=v;$('hex').value=v.toUpperCase();$('stock').checked=false;if(ready)paint();}
+$('picker').oninput=e=>swatch(e.target.value);$('hex').oninput=e=>swatch(e.target.value);$('hex').onblur=()=>$('hex').value=$('picker').value.toUpperCase();document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>swatch(b.dataset.c));['finish','metal','stock'].forEach(n=>$(n).oninput=()=>{if(ready)paint()});$('full').onchange=()=>$('stage').classList.toggle('full',$('full').checked);
+async function anchor(n){await anchorImage(n);wanted.add(n>>2);await page(n>>2);currentMap=-1;if(gl.isContextLost())throw Error('WebGL context lost');if(!draw(n,anchors.get(n)))throw Error('Anchor map unavailable');const ge=gl.getError();if(ge!==gl.NO_ERROR||gl.isContextLost())throw Error('Anchor GL error '+ge);activateStop(n);}
+const anchorLoads=new Map();
+function anchorImage(n){if(anchors.has(n))return Promise.resolve(anchors.get(n));if(anchorLoads.has(n))return anchorLoads.get(n);const im=new Image();im.src=n+'.png';
+ const p=im.decode().then(()=>{anchors.set(n,im);return im}).finally(()=>anchorLoads.delete(n));anchorLoads.set(n,p);return p}
+// Exactly one extra set (one FHD RGBA + the two small mask textures).
+// Prepare destination pixels + maps before playback; swap texture bindings at destination.
+let standby=null,standbyPose=null;
+function bindSet(set){for(let i=0;i<3;i++){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,set[i])}}
+function allocateStandby(){
+ const [,,w,h]=M.roi,created=[];
+ try{
+ for(const [i,internal,W,H] of [[0,gl.RGBA8,1920,1080],[1,gl.RG8,w,h],[2,gl.RGB8,w/4,h/2]]){
+ const t=gl.createTexture();if(!t)throw Error('Standby texture allocation');created.push(t);gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);
+ if(i===0)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,W,H,0,gl.RGBA,gl.UNSIGNED_BYTE,null);else gl.texStorage2D(gl.TEXTURE_2D,1,internal,W,H);
+ for(const a of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,a,gl.LINEAR);
+ for(const a of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,a,gl.CLAMP_TO_EDGE);
+ }
+ const ge=gl.getError();if(ge!==gl.NO_ERROR||gl.isContextLost())throw Error('Standby allocation GL '+ge);
+ return created
+ }catch(e){for(const t of created)gl.deleteTexture(t);throw e}
+ finally{bindSet(tex)}
+}
+async function prepareEndpoint(to,stats){
+ standbyPose=null;const t=performance.now(),[,,w,h]=M.roi,off=(to%4)*(S+G);
+ wanted.add(to>>2);const [im,d]=await Promise.all([anchorImage(to),page(to>>2)]);
+ if(!d||d.length<off+S+G)throw Error('Destination map missing');
+ const alloc=performance.now();if(!standby){standby=allocateStandby();stats.allocated=true}stats.allocationMs=performance.now()-alloc;
+ try{
+ if(gl.isContextLost())throw Error('WebGL context lost');
+ gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,standby[0]);const up=performance.now();
+ gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,im);stats.textureUploadMs=performance.now()-up;
+ const maps=performance.now();
+ gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,standby[1]);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,w,h,gl.RG,gl.UNSIGNED_BYTE,d.subarray(off,off+S));
+ gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,standby[2]);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,w/4,h/2,gl.RGB,gl.UNSIGNED_BYTE,d.subarray(off+S,off+S+G));
+ stats.mapUploadMs=performance.now()-maps;
+ const ge=gl.getError();if(ge!==gl.NO_ERROR||gl.isContextLost())throw Error('Destination preupload GL '+ge);
+ standbyPose=to;stats.prepared=true;stats.totalMs=performance.now()-t;
+ }finally{bindSet(tex)}
+}
+function commitEndpoint(to){
+ if(!standby||standbyPose!==to)throw Error('Destination was not prepared');
+ const started=performance.now(),active=tex,prepared=standby;bindSet(prepared);paint();
+ const ge=gl.getError();if(ge!==gl.NO_ERROR||gl.isContextLost()){bindSet(active);throw Error('Destination bind GL '+ge)}
+ tex=prepared;standby=active;standbyPose=null;f=to;currentMap=to;currentSource=anchors.get(to);activateStop(to);
+ return performance.now()-started
+}
+const textureSetBytes=()=>M?1920*1080*4+S+G:null;
+const ROUTES='../unified-native-routes/';let readyMs=null,manifest;
+function validateRoutes(m){
+ if(m.fps!==48||m.width!==1920||m.height!==1080)throw Error('Invalid native-route manifest');
+ for(const from of [0,48,96])for(const to of [0,48,96])if(from!==to){
+ const q=m.routes[from+'-'+to],dir=Math.sign(to-from);
+ if(!q||q.from!==from||q.to!==to||q.frames!==q.poses.length||q.poses[0]!==from||q.poses.at(-1)!==to||q.finalPoseFirstFrame!==q.poses.indexOf(to)||
+ q.poses.some((n,i)=>!Number.isInteger(n)||dir*(n-from)<0||dir*(n-to)>0||(i&&![0,1].includes(dir*(n-q.poses[i-1])))))throw Error('Invalid pose schedule '+from+'-'+to)
+ }}
+async function prepareNative(v,route,stats){
+ const url=new URL(ROUTES+route.file,document.baseURI).href,start=performance.now(),bytes=await bin(url,45000);
+ stats.fetchMs=Math.round(performance.now()-start);stats.assetBytes=bytes.byteLength;stats.transferBytes=performance.getEntriesByName(url).at(-1)?.transferSize??null;
+ if(bytes.byteLength!==route.bytes)throw Error('Route size mismatch');
+ const blobURL=URL.createObjectURL(new Blob([bytes],{type:'video/mp4'}));stats.objectURL=blobURL;
+ const t=performance.now();await new Promise((resolve,reject)=>{
+ let timeout;const cleanup=()=>{clearTimeout(timeout);v.removeEventListener('loadeddata',loaded);v.removeEventListener('error',failed)};
+ const loaded=()=>{cleanup();if(v.videoWidth!==1920||v.videoHeight!==1080||Math.abs(v.duration-route.durationSec)>.03)reject(Error('Route resolution or duration mismatch'));else resolve()};
+ const failed=()=>{cleanup();reject(Error('Native H264 route load error '+(v.error?.code??'')))};
+ v.addEventListener('loadeddata',loaded,{once:true});v.addEventListener('error',failed,{once:true});timeout=setTimeout(()=>{cleanup();reject(Error('Native route load timeout'))},8000);
+ v.src=blobURL;v.load();
+ });
+ stats.videoReadyMs=Math.round(performance.now()-t)
+}
+function activateStop(n){buttons.forEach(b=>{b.classList.toggle('active',+b.dataset.n===n);b.setAttribute('aria-pressed',String(+b.dataset.n===n));})}
+async function go(to){if(!ready||moving||![0,48,96].includes(to)||to===f)return false;
+ const from=f,dir=Math.sign(to-from),v=$('routeVideo'),speed=+$('speed').value,seq=++flight,route=manifest.routes[from+'-'+to],fps=manifest.fps;
+ const keys=routePages(from,to),compressedAtStart=keys.filter(k=>compressed.has(k)).length,compressedBytesAtStart=compressedBytes();
+ moving=true;$('speed').disabled=true;buttons.forEach(b=>b.disabled=true);routeKeys=new Set(keys);routeEndPage=to>>2;mapFailure=null;lastPrepare='';
+ const seen=new Set([from]),videos=new Set(),videoFrames=new Set(),callbackPoses=new Set(),uploads=[],gaps=[],decodeStart=decodeLog.length,tstart=performance.now(),timeline=[from],approach=[],encodedPoses=[];
+ const asset={file:route.file,assetBytes:0,transferBytes:null,fetchMs:0,videoReadyMs:0};
+ const assetLog=()=>({file:asset.file,assetBytes:asset.assetBytes,transferBytes:asset.transferBytes,fetchMs:asset.fetchMs,videoReadyMs:asset.videoReadyMs});
+ const endpointPrep={prepared:false,allocated:false,allocationMs:0,textureUploadMs:0,mapUploadMs:0,totalMs:0};
+ let phase='prepare',t0,first=null,last=null,miss=0,align=0,peak=0,idx,deadline,quality,visibleFirst=null,reachedCut=false,finishEvent=null,endpointBindMs=null,lastPoseGapMs=null,lastPoseBeforeEndpoint=null,destinationCallbackToDrawMs=null,lastNativeDrawAt=null,committed=false,paintAt=null;
+ const approachTiming=[];
+ const land=(callbackNow=null)=>{
+ if(committed)return;phase='endpoint';lastPoseBeforeEndpoint=f;
+ endpointBindMs=commitEndpoint(to);paintAt=performance.now();committed=true;
+ lastPoseGapMs=lastNativeDrawAt===null?null:paintAt-lastNativeDrawAt;
+ destinationCallbackToDrawMs=callbackNow===null?null:paintAt-callbackNow;
+ approachTiming.push([to,paintAt-t0]);seen.add(to);timeline.push(to);approach.push(to);
+ };
+ try{
+ const prep=await Promise.allSettled([prepareNative(v,route,asset),preparePath(keys),warm(from,dir,true),prepareEndpoint(to,endpointPrep)]);
+ const rejected=prep.find(a=>a.status==='rejected');if(rejected)throw rejected.reason;if(mapFailure)throw mapFailure;
+ v.playbackRate=speed/2;quality=v.getVideoPlaybackQuality();t0=performance.now();phase='native-motion';$('msg').textContent='Вращение.';
+ await new Promise((resolve,reject)=>{
+ let done=false;
+ const cleanup=()=>{clearTimeout(deadline);v.removeEventListener('ended',onended);v.removeEventListener('error',onerror);if(idx!=null)v.cancelVideoFrameCallback(idx)};
+ const stop=(e,why)=>{if(done)return;done=true;cleanup();v.pause();finishEvent=why;e?reject(e):resolve()};
+ const onended=()=>{reachedCut=true;try{land();stop(null,'native-ended')}catch(e){stop(e,'endpoint-error')}};const onerror=()=>stop(Error('Native playback error '+(v.error?.code??'')),'error');
+ v.addEventListener('ended',onended,{once:true});v.addEventListener('error',onerror,{once:true});
+ deadline=setTimeout(()=>stop(Error('Native route timeout'),'timeout'),Math.max(8000,route.durationSec*2000/speed+5000));
+ const cb=(now,md)=>{if(done||seq!==flight)return;try{
+ if(mapFailure)throw mapFailure;
+ const i=Math.round(md.mediaTime*fps);
+ if(i<0||i>=route.poses.length)throw Error('Invalid encoded timestamp '+md.mediaTime);
+ const n=route.poses[i];videoFrames.add(i);callbackPoses.add(n);encodedPoses.push([i,n]);
+ if(first===null)first=performance.now()-t0;if(last!==null)gaps.push(now-last);last=now;
+ if(n===to){reachedCut=true;land(now);stop(null,'destination-timestamp');return;}
+ if(dir*(n-f)>0){warm(n,dir);if(draw(n,v)){
+ lastNativeDrawAt=performance.now();if(visibleFirst===null)visibleFirst=lastNativeDrawAt-tstart;seen.add(n);videos.add(n);uploads.push(lastVideoUploadMs);if(currentMap!==n)align++;timeline.push(n);
+ if(Math.abs(n-to)<=6){approach.push(n);approachTiming.push([n,lastNativeDrawAt-t0])}
+ }else miss++;peak=Math.max(peak,pack.size);}
+ idx=v.requestVideoFrameCallback(cb);
+ }catch(e){stop(e,'callback-error')}};
+ idx=v.requestVideoFrameCallback(cb);v.play().catch(e=>stop(e,'play-error'));
+ });
+ const q=v.getVideoPlaybackQuality();phase='endpoint';
+ if(!committed)land();wanted=new Set([to>>2]);for(const k of pack.keys())if(!wanted.has(k))pack.delete(k);
+ const target=Math.abs(to-from)+1,end=performance.now(),expectedApproach=Array.from({length:7},(_,i)=>to-dir*(6-i));
+ const info={status:'ok',from,to,speed,target,submitted:seen.size,skipped:target-seen.size,videoCallbacks:videoFrames.size,uniqueCallbackPoses:callbackPoses.size,videoSubmitted:videos.size,videoPoses:[...videos],
+ encodedFps:fps,encodedFrames:route.frames,encodedPoses,expectedApproach,actualApproach:approach,orderedApproach:approach.at(-1)===to&&approach.every((n,i)=>!i||dir*(n-approach[i-1])>0),approachComplete:approach.length===expectedApproach.length&&approach.every((n,i)=>n===expectedApproach[i]),lastIndices:timeline.slice(-8),
+ endpointSource:'approved PNG + exact maps; preuploaded and bound at destination',finishEvent,mapMisses:miss,mapAlignmentErrors:align,firstCallbackMs:Math.round(first||0),callbackGapsMs:dist(gaps),videoUploadMs:dist(uploads),mapDecompressionMs:dist(decodeLog.slice(decodeStart)),decoderDropped:q.droppedVideoFrames-quality.droppedVideoFrames,
+ ms:Math.round(end-t0),setupMs:Math.round(t0-tstart),clickToFirstMotionMs:visibleFirst===null?null:Math.round(visibleFirst),clickToStopMs:Math.round(end-tstart),endpointUploadMs:0,endpointPrep,endpointBindMs,lastPoseGapMs,lastPoseBeforeEndpoint,destinationCallbackToDrawMs,approachTiming,textureSetBytes:textureSetBytes(),endpointSpareBytes:textureSetBytes(),routeAsset:assetLog(),pathCompressedAtStart:compressedAtStart,pathCompressedPages:keys.length,pathCold:compressedAtStart<keys.length,compressedBytesAtStart,compressedBytes:compressedBytes(),compressedPages:compressed.size,peakMapPages:Math.max(peak,pack.size),glError:gl.getError(),finish:$('finish').value,color:$('picker').value,metal:$('metal').checked};
+ logs.push(info);$('stats').textContent=info.submitted+'/'+target+' поз · '+(info.ms/1000).toFixed(2)+' с';$('msg').textContent='Готово · ракурс '+to;return info;
+ }catch(e){
+ v.pause();flight++;if(idx!=null)v.cancelVideoFrameCallback(idx);
+ const started=(visibleFirst!==null||reachedCut||f!==from),hold=started?to:from,failPose=f,cause=String(e?.message||e);
+ routeKeys=null;routeEndPage=null;lastPrepare='';wanted=new Set([hold>>2]);for(const k of pack.keys())if(!wanted.has(k))pack.delete(k);
+ let held=false,holdError=null,recoverySource=null;
+ try{
+ if(gl.isContextLost())throw Error('WebGL context lost');gl.getError();
+ if(started&&committed){held=true;recoverySource='committed texture set'}
+ else if(started&&standbyPose===hold){try{endpointBindMs=commitEndpoint(hold);held=true;recoverySource='preuploaded texture set'}catch(e){errors.push('Recovery bind failed: '+e.message)}}
+ if(!held){await anchor(hold);held=true;recoverySource='approved PNG upload fallback'}
+ }
+ catch(a){holdError=String(a?.message||a);ready=false}
+ const stopped=performance.now();if(held)seen.add(hold);
+ const info={status:held?(started?'degraded':'not-started'):'failed',from,to,speed,submitted:seen.size,phase,error:cause,failurePose:failPose,heldPose:held?hold:null,holdError,contextLost:gl.isContextLost(),orderedApproach:false,
+ endpointSource:held?recoverySource:'unavailable',endpointPrep,endpointBindMs,lastPoseGapMs,lastPoseBeforeEndpoint,destinationCallbackToDrawMs,approachTiming,finishEvent,mapMisses:miss,mapAlignmentErrors:align,glError:gl.getError(),routeAsset:assetLog(),setupMs:t0==null?Math.round(stopped-tstart):Math.round(t0-tstart),ms:t0==null?0:Math.round(stopped-t0),clickToFirstMotionMs:visibleFirst===null?null:Math.round(visibleFirst),clickToStopMs:Math.round(stopped-tstart)};
+ logs.push(info);errors.push('Route '+from+'->'+to+' ['+phase+'] '+cause+(holdError?'; hold: '+holdError:''));
+ $('msg').textContent=held?(started?'Остановка на выбранном ракурсе; ошибка перехода, см. JSON':'Поворот не начался; см. JSON'):'Ошибка воспроизведения; см. JSON / обновите страницу';
+ if(held)$('stats').textContent='Ракурс: '+hold;return held&&started?info:false
+ }finally{
+ flight++;clearTimeout(deadline);v.pause();if(idx!=null)v.cancelVideoFrameCallback(idx);
+ v.removeAttribute('src');v.load();if(asset.objectURL)URL.revokeObjectURL(asset.objectURL);
+ routeKeys=null;routeEndPage=null;standbyPose=null;lastPrepare='';moving=false;$('speed').disabled=false;buttons.forEach(b=>b.disabled=!ready)
+ }}
+$('screen').addEventListener('webglcontextlost',e=>{e.preventDefault();ready=false;errors.push('WebGL context lost at pose '+f);buttons.forEach(b=>b.disabled=true);$('msg').textContent='Ошибка WebGL. Скопируйте JSON, затем обновите страницу.'});
+buttons.forEach(b=>b.onclick=()=>go(+b.dataset.n));window.review={go,logs,errors,state:()=>({ready,textureSetBytes:textureSetBytes(),spareTextureAllocated:!!standby,contextLost:gl?.isContextLost(),initialReadyMs:readyMs,f,moving,cache:pack.size,compressedPages:compressed.size,compressedBytes:compressedBytes(),glerr:gl?.getError(),gpu:gl?.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL||gl.RENDERER)})};
+(async()=>{let [m,ss,routes]=await Promise.all([fetch('meta.json').then(r=>r.json()),fetch('shader.json').then(r=>r.json()),fetch(ROUTES+'routes.json').then(r=>r.json())]);validateRoutes(routes);manifest=routes;M=m;initGL(ss);await anchor(0);gl.finish();readyMs=Math.round(performance.now());ready=true;$('msg').textContent='Готово · выбери ракурс';warm(0,1);})().catch(fail);
+
+const report=()=>({version:'r6-unified-native-stop-1',initialReadyMs:readyMs,extraRouteVideoBytesBeforeFirstClick:0,videoUploadMethod:'texImage2D RGBA/UNSIGNED_BYTE',maskUploadMethod:'texSubImage2D',sourceDimensions:[1920,1080],sourceFrames:97,sourceFps:24,nativeRouteFps:48,
+ notes:'Native H264 at 48 fps; frame timestamp maps via verified explicit pose schedule, including repeated easing frames. Unique submissions count original poses; approachComplete reports whether all seven ending poses were actually displayed, not merely encoded. Only selected route video fetched; no other video decoder or still tails. Endpoint PNG and maps are prepared before native playback; final timestamp uses texture bindings only. Motion duration includes final bind; endpointPrep is separate. lastPoseGapMs measures CPU submission interval from the last rendered native pose to endpoint paint, not GPU/compositor presentation. CPU times are JS call durations, not GPU execution.',logs,errors});
+$('copy').onclick=async()=>{const text=JSON.stringify(report(),null,2);try{await navigator.clipboard.writeText(text);$('copy').textContent='Скопировано';}catch(e){const box=$('report');box.hidden=false;box.value=text;box.focus();box.select();}};
+window.review.report=report;
